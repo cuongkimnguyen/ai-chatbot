@@ -42,7 +42,7 @@ chat-langgraph = "internal_policy_assistant.interfaces.cli.chat_langgraph:main"
 ingest = "internal_policy_assistant.interfaces.cli.ingest:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/internal_policy_assistant"]
+packages = ["src/internal_policy_assistant", "src/mcp_servers"]
 
 [tool.black]
 line-length = 100
@@ -58,6 +58,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+asyncio_mode = "auto"
 
 [tool.mypy]
 python_version = "3.11"
