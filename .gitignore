@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables
+.env
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# pytest / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# mypy / ruff cache
+.mypy_cache/
+.ruff_cache/
+
+# ChromaDB local storage
+.chroma/
+
+# Runtime outputs
+logs/
+outputs/
+
+# Claude Code internal files
+.claude/
+
+# Sharing / demo session docs (internal use only)
+docs/demo_run_guide.md
+docs/demo_sharing_notes.md
+docs/claude_code_task_prompt.md
+.files
+.chainlit
