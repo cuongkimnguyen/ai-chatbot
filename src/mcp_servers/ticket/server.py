@@ -43,7 +43,8 @@ def create_leave_ticket_fn(
         )
         response = _submit(request)
     except Exception as exc:
-        return f"Error creating leave ticket: {exc}"
+        from internal_policy_assistant.tools.tool_contract import format_result, make_result
+        return format_result(make_result(success=False, message=f"Error creating leave ticket: {exc}"))
     return (
         f"Leave ticket created successfully!\nTicket ID: {response.ticket_id}\n"
         f"Status: {response.status}\n{response.summary}"

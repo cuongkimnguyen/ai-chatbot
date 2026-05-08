@@ -1,5 +1,6 @@
 """Unit tests for ticket MCP server tool functions."""
 import pytest
+from internal_policy_assistant.tools.demo_repositories import reset_demo_state
 from mcp_servers.ticket.server import (
     create_ticket_fn,
     submit_ticket_fn,
@@ -7,6 +8,13 @@ from mcp_servers.ticket.server import (
     get_ticket_status_fn,
     create_leave_ticket_fn,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_state():
+    reset_demo_state()
+    yield
+    reset_demo_state()
 
 
 class TestCreateTicket:
