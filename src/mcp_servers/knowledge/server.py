@@ -1,9 +1,12 @@
 """Knowledge MCP server — exposes search_knowledge and compare_policies."""
 from __future__ import annotations
+import logging
 import os
 import sys
 from typing import Any
 from mcp.server.fastmcp import FastMCP
+
+logger = logging.getLogger(__name__)
 
 
 def search_knowledge_fn(query: str, *, knowledge_tool: Any) -> str:
@@ -61,6 +64,8 @@ def search_knowledge(query: str) -> str:
     Always use this tool before answering any policy question.
     Returns relevant text excerpts with source metadata.
     """
+    if _knowledge_tool is None:
+        return "Knowledge tool not initialized. Server startup may have failed."
     return search_knowledge_fn(query, knowledge_tool=_knowledge_tool)
 
 
@@ -72,6 +77,8 @@ def compare_policies(policy_a: str, policy_b: str, topic: str = "") -> str:
         policy_b: Second policy ID (e.g. 'WFH-001').
         topic: Optional keyword to narrow the comparison.
     """
+    if _knowledge_tool is None:
+        return "Knowledge tool not initialized. Server startup may have failed."
     return compare_policies_fn(policy_a, policy_b, topic, knowledge_tool=_knowledge_tool)
 
 
@@ -92,8 +99,8 @@ def main() -> None:
     vectorstore = None
     try:
         vectorstore = ChromaVectorStore(collection_name=settings.chroma_collection, mode=settings.vectorstore_mode, host=settings.chroma_host, port=settings.chroma_port, persist_directory=settings.chroma_persist_dir)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("ChromaDB unavailable — vector fallback disabled: %s", exc)
     page_index = PageIndex()
     page_index.load_directory(settings.data_dir / "policies")
     pi_retriever = PageIndexRetriever(page_index) if page_index else None

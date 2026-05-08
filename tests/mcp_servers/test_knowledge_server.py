@@ -61,3 +61,9 @@ class TestComparePolicies:
         mock_tool.compare.return_value = _make_result()
         result = compare_policies_fn("LEAVE-001", "WFH-001", knowledge_tool=mock_tool)
         assert "No comparable sections" in result
+
+    def test_returns_error_message_on_exception(self):
+        mock_tool = MagicMock()
+        mock_tool.compare.side_effect = RuntimeError("comparison service down")
+        result = compare_policies_fn("LEAVE-001", "WFH-001", knowledge_tool=mock_tool)
+        assert "Policy comparison failed" in result
