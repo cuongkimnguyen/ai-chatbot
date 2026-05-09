@@ -89,6 +89,6 @@ class McpRegistry:
                     if result.content:
                         return result.content[0].text
                     return ""
-        except Exception as exc:
+        except Exception:
             logger.exception("McpRegistry: tool %r raised an error", name)
             return f"Tool '{name}' is temporarily unavailable. Please try again."
