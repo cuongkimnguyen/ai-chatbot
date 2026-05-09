@@ -1,0 +1,82 @@
+version: "3.9"
+
+services:
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: internal-policy-chroma
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mcp-knowledge:
+    build:
+      context: .
+      dockerfile: docker/mcp-knowledge/Dockerfile
+    container_name: mcp-knowledge
+    ports:
+      - "8101:8101"
+    env_file: .env
+    environment:
+      VECTORSTORE_MODE: http
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+    depends_on:
+      chroma:
+        condition: service_healthy
+
+  mcp-employee:
+    build:
+      context: .
+      dockerfile: docker/mcp-employee/Dockerfile
+    container_name: mcp-employee
+    ports:
+      - "8102:8102"
+    env_file: .env
+
+  mcp-ticket:
+    build:
+      context: .
+      dockerfile: docker/mcp-ticket/Dockerfile
+    container_name: mcp-ticket
+    ports:
+      - "8103:8103"
+    env_file: .env
+
+  mcp-approval:
+    build:
+      context: .
+      dockerfile: docker/mcp-approval/Dockerfile
+    container_name: mcp-approval
+    ports:
+      - "8104:8104"
+    env_file: .env
+
+  mcp-notify:
+    build:
+      context: .
+      dockerfile: docker/mcp-notify/Dockerfile
+    container_name: mcp-notify
+    ports:
+      - "8105:8105"
+    env_file: .env
+
+  mcp-admin:
+    build:
+      context: .
+      dockerfile: docker/mcp-admin/Dockerfile
+    container_name: mcp-admin
+    ports:
+      - "8106:8106"
+    env_file: .env
+
+volumes:
+  chroma_data:
