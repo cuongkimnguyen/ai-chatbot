@@ -37,8 +37,6 @@ dev = [
 
 [project.scripts]
 chat-agent = "internal_policy_assistant.interfaces.cli.chat_agent:main"
-chat = "internal_policy_assistant.interfaces.cli.chat:main"
-chat-langgraph = "internal_policy_assistant.interfaces.cli.chat_langgraph:main"
 ingest = "internal_policy_assistant.interfaces.cli.ingest:main"
 
 [tool.hatch.build.targets.wheel]
