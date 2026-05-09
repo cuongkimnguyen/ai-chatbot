@@ -363,7 +363,6 @@ class ReactAgent:
                 tool_result = await self._execute_tool(
                     name=tool_name,
                     args=tool_args,
-                    tool_call_id=tool_call.id,
                     state=state,
                 )
 
@@ -436,7 +435,6 @@ class ReactAgent:
         self,
         name: str,
         args: dict[str, Any],
-        tool_call_id: str,
         state: AgentState,
     ) -> str:
         """Invoke a tool and return its string result.
