@@ -8,6 +8,7 @@ the LLM can only signal intent, never inject employee_id or action fields.
 """
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any
 
@@ -15,7 +16,7 @@ from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.types import Tool
 
-from internal_policy_assistant.agent.react_agent import BACKEND_RESOLVED_TOOLS
+from internal_policy_assistant.agent.agent_constants import BACKEND_RESOLVED_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ class McpRegistry:
             if tool.name in BACKEND_RESOLVED_TOOLS:
                 parameters: dict[str, Any] = {"type": "object", "properties": {}}
             else:
-                parameters = dict(tool.inputSchema) if tool.inputSchema else {"type": "object", "properties": {}}
+                parameters = copy.deepcopy(tool.inputSchema) if tool.inputSchema else {"type": "object", "properties": {}}
                 parameters.pop("$schema", None)
                 parameters.pop("title", None)
 
@@ -90,4 +91,4 @@ class McpRegistry:
                     return ""
         except Exception as exc:
             logger.exception("McpRegistry: tool %r raised an error", name)
-            return f"Tool error ({name}): {exc}"
+            return f"Tool '{name}' is temporarily unavailable. Please try again."

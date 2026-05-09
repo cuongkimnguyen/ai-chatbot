@@ -4,8 +4,8 @@ All MCP network calls are mocked — no real servers needed.
 """
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from internal_policy_assistant.agent.mcp_registry import McpRegistry
 
@@ -32,6 +32,7 @@ def _make_mock_session(tools: list, call_result_text: str = "tool result"):
     return mock_session
 
 
+@pytest.mark.asyncio
 async def test_initialize_discovers_tools():
     tools = [_make_mcp_tool("search_knowledge", "Search policy docs")]
     mock_session = _make_mock_session(tools)
@@ -53,6 +54,7 @@ async def test_initialize_discovers_tools():
     assert any(s["function"]["name"] == "search_knowledge" for s in schemas)
 
 
+@pytest.mark.asyncio
 async def test_get_openai_schemas_strips_params_for_backend_resolved_tools():
     tools = [_make_mcp_tool("check_leave_balance", "Check leave")]
     mock_session = _make_mock_session(tools)
@@ -76,6 +78,7 @@ async def test_get_openai_schemas_strips_params_for_backend_resolved_tools():
     assert schema["function"]["parameters"]["properties"] == {}
 
 
+@pytest.mark.asyncio
 async def test_call_tool_returns_result_text():
     mock_session = _make_mock_session([], call_result_text="15 days remaining")
 
@@ -97,12 +100,14 @@ async def test_call_tool_returns_result_text():
     assert result == "15 days remaining"
 
 
+@pytest.mark.asyncio
 async def test_call_tool_returns_error_for_unknown_tool():
     registry = McpRegistry({})
     result = await registry.call_tool("nonexistent_tool", {})
     assert "Unknown" in result
 
 
+@pytest.mark.asyncio
 async def test_call_tool_handles_exception():
     mock_session = AsyncMock()
     mock_session.initialize = AsyncMock()
@@ -123,4 +128,5 @@ async def test_call_tool_handles_exception():
 
         result = await registry.call_tool("check_leave_balance", {})
 
-    assert "Tool error" in result
+    assert "temporarily unavailable" in result
+    assert "server down" not in result  # raw exception must not leak
