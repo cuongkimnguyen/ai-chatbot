@@ -1,4 +1,4 @@
-"""ReAct agent loop with structured step tracing.
+"""ReAct agent loop with structured step tracing (async).
 
 Implements the Reason + Act pattern using the OpenAI chat completions API with
 tool/function calling.  Every iteration records a typed AgentStepTrace so the
@@ -6,6 +6,8 @@ full decision flow is observable without leaking raw chain-of-thought.
 
 Design:
 - The LLM calls tools natively via OpenAI function calling.
+- MCP tools are routed through McpRegistry (async).
+- Local session-stateful tools (ticket state) run in-process.
 - Decision summaries are DERIVED from tool names/args (deterministic).
 - No extra LLM call is needed to produce observability data.
 - The loop continues until the model responds without tool calls.
@@ -37,6 +39,7 @@ else:
 
 from .agent_constants import BACKEND_RESOLVED_TOOLS
 from .agent_state import AgentState
+from .mcp_registry import McpRegistry
 from .system_prompt import SYSTEM_PROMPT
 from .tool_registry import TicketContext
 from .trace_helpers import (
@@ -163,20 +166,13 @@ _PARAM_RESOLVERS: dict[str, ParamResolver] = {
 
 
 # ---------------------------------------------------------------------------
-# Schema helpers
+# Local tool schema helpers
 # ---------------------------------------------------------------------------
 
 
-def _tool_to_openai_schema(tool: Any) -> dict[str, Any]:
-    """Convert a langchain Tool to an OpenAI function-calling schema.
-
-    For BACKEND_RESOLVED_TOOLS the schema is intentionally stripped of all
-    parameters.  The LLM can only choose the tool (intent signal); the backend
-    injects authoritative params from AgentState.  This prevents prompt
-    injection from influencing write-operation inputs.
-    """
+def _local_tool_to_openai_schema(tool: Any) -> dict[str, Any]:
+    """Convert a local langchain Tool to an OpenAI function-calling schema."""
     if tool.name in BACKEND_RESOLVED_TOOLS:
-        # No parameters exposed — LLM acts as intent router only.
         parameters: dict[str, Any] = {"type": "object", "properties": {}}
     elif hasattr(tool, "args_schema") and tool.args_schema is not None:
         parameters = tool.args_schema.model_json_schema()
@@ -201,37 +197,47 @@ def _tool_to_openai_schema(tool: Any) -> dict[str, Any]:
 
 
 class ReactAgent:
-    """Reason + Act agent backed by OpenAI function calling.
+    """Reason + Act agent backed by OpenAI function calling (async).
+
+    Tools are split into two sources:
+    - MCP tools: discovered at startup via McpRegistry (remote servers).
+    - Local tools: session-stateful ticket tools running in-process.
 
     Every call to ``run_turn`` returns an ``AgentRunTrace`` alongside the
     answer and updated state, enabling full step-level observability.
 
     Usage::
 
-        agent = ReactAgent(client, model, tools)
-        answer, state, trace = agent.run_turn("What is the leave policy?", state)
+        agent = ReactAgent(client, model, mcp_registry, local_tools, ticket_ctx)
+        answer, state, trace = await agent.run_turn("What is the leave policy?", state)
     """
 
     def __init__(
         self,
         client: OpenAI,
         model: str,
-        tools: list[Any],
+        mcp_registry: McpRegistry,
+        local_tools: list[Any],
         ticket_ctx: TicketContext | None = None,
     ) -> None:
         self.client = client
         self.model = model
-        self._tools: dict[str, Any] = {t.name: t for t in tools}
-        self._tool_schemas: list[dict[str, Any]] = [
-            _tool_to_openai_schema(t) for t in tools
-        ]
+        self._mcp_registry = mcp_registry
         self._ticket_ctx = ticket_ctx
+
+        # Local tools dict for quick lookup by name
+        self._local_tools: dict[str, Any] = {t.name: t for t in local_tools}
+
+        # Combined tool schemas: MCP schemas + local tool schemas
+        mcp_schemas = mcp_registry.get_openai_schemas()
+        local_schemas = [_local_tool_to_openai_schema(t) for t in local_tools]
+        self._tool_schemas: list[dict[str, Any]] = mcp_schemas + local_schemas
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
-    def run_turn(
+    async def run_turn(
         self, user_message: str, state: AgentState
     ) -> tuple[str, AgentState, AgentRunTrace]:
         """Process one user message.
@@ -258,7 +264,7 @@ class ReactAgent:
         ] + list(state.messages)
 
         try:
-            answer = self._react_loop(msgs, state, trace)
+            answer = await self._react_loop(msgs, state, trace)
         except Exception as exc:
             logger.exception("ReAct loop failed")
             trace.error = str(exc)
@@ -278,7 +284,7 @@ class ReactAgent:
     # Internal: ReAct loop
     # ------------------------------------------------------------------
 
-    def _react_loop(
+    async def _react_loop(
         self,
         msgs: list[dict[str, Any]],
         state: AgentState,
@@ -351,7 +357,7 @@ class ReactAgent:
 
                 logger.info("Tool call: %s %s", tool_name, tool_args)
 
-                tool_result = self._execute_tool(tool_call, state)
+                tool_result = await self._execute_tool(tool_call, state)
 
                 state_after = summarize_state_for_trace(state)
                 result_summary = summarize_tool_result(tool_name, tool_result)
@@ -418,12 +424,12 @@ class ReactAgent:
     # Internal: tool execution
     # ------------------------------------------------------------------
 
-    def _execute_tool(self, tool_call: Any, state: AgentState) -> str:
-        """Invoke a tool and return its string result."""
-        name = tool_call.function.name
+    async def _execute_tool(self, tool_call: Any, state: AgentState) -> str:
+        """Invoke a tool and return its string result.
 
-        if name not in self._tools:
-            return f"Unknown tool: {name!r}"
+        Routes to local in-process tools first; falls back to MCP registry.
+        """
+        name = tool_call.function.name
 
         try:
             raw_args = tool_call.function.arguments or "{}"
@@ -437,17 +443,24 @@ class ReactAgent:
         if name in BACKEND_RESOLVED_TOOLS:
             logger.info("Params for %r resolved from backend state (LLM args discarded)", name)
 
-        try:
-            result = self._tools[name].invoke(args)
-        except Exception as exc:
-            logger.exception("Tool %r raised an error", name)
-            return f"Tool error ({name}): {exc}"
+        # ── Local tools (in-process) ──────────────────────────────────────
+        if name in self._local_tools:
+            try:
+                result = self._local_tools[name].invoke(args)
+            except Exception as exc:
+                logger.exception("Local tool %r raised an error", name)
+                return f"Tool error ({name}): {exc}"
+        else:
+            # ── MCP tools (remote) ────────────────────────────────────────
+            result = await self._mcp_registry.call_tool(name, args)
+
+        result_str = str(result)
 
         # Update state.citations when a knowledge search ran.
         if name == "search_knowledge":
             citations = [
                 line.replace("[Source: ", "").rstrip("]")
-                for line in str(result).splitlines()
+                for line in result_str.splitlines()
                 if line.startswith("[Source:")
             ]
             if citations:
@@ -461,7 +474,7 @@ class ReactAgent:
         }:
             state.ticket_fields = dict(self._ticket_ctx.fields)
 
-        return str(result)
+        return result_str
 
 
 # ---------------------------------------------------------------------------
