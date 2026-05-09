@@ -41,7 +41,7 @@ def _make_agent(tool_response: str = "policy info") -> tuple[ReactAgent, AgentSt
     resp2.choices = [MagicMock(message=final_msg)]
     resp2.usage = MagicMock(prompt_tokens=200, completion_tokens=30, total_tokens=230)
 
-    mock_client.chat.completions.create = MagicMock(side_effect=[resp1, resp2])
+    mock_client.chat.completions.create = AsyncMock(side_effect=[resp1, resp2])
 
     ticket_ctx = TicketContext()
     local_tools = create_local_tools(ticket_ctx)
@@ -98,7 +98,7 @@ async def test_local_tool_update_ticket_state():
     resp2.choices = [MagicMock(message=final_msg)]
     resp2.usage = MagicMock(prompt_tokens=60, completion_tokens=15, total_tokens=75)
 
-    mock_client.chat.completions.create = MagicMock(side_effect=[resp1, resp2])
+    mock_client.chat.completions.create = AsyncMock(side_effect=[resp1, resp2])
 
     answer, new_state, trace = await agent.run_turn("I want annual leave", state)
     assert new_state.ticket_fields.get("leave_type") == "annual"

@@ -296,7 +296,7 @@ class ReactAgent:
         for _ in range(MAX_ITERATIONS):
             state_before = summarize_state_for_trace(state)
 
-            response = self.client.chat.completions.create(
+            response = await self.client.chat.completions.create(
                 model=self.model,
                 messages=msgs,  # type: ignore[arg-type]
                 tools=self._tool_schemas if self._tool_schemas else None,
@@ -357,7 +357,15 @@ class ReactAgent:
 
                 logger.info("Tool call: %s %s", tool_name, tool_args)
 
-                tool_result = await self._execute_tool(tool_call, state)
+                # I4: refresh state_before for each individual tool call in a batch
+                state_before = summarize_state_for_trace(state)
+
+                tool_result = await self._execute_tool(
+                    name=tool_name,
+                    args=tool_args,
+                    tool_call_id=tool_call.id,
+                    state=state,
+                )
 
                 state_after = summarize_state_for_trace(state)
                 result_summary = summarize_tool_result(tool_name, tool_result)
@@ -390,7 +398,7 @@ class ReactAgent:
 
         # Guard: hit iteration limit — force a plain response.
         logger.warning("ReAct loop hit MAX_ITERATIONS (%d)", MAX_ITERATIONS)
-        fallback = self.client.chat.completions.create(
+        fallback = await self.client.chat.completions.create(
             model=self.model,
             messages=msgs,  # type: ignore[arg-type]
         )
@@ -424,18 +432,19 @@ class ReactAgent:
     # Internal: tool execution
     # ------------------------------------------------------------------
 
-    async def _execute_tool(self, tool_call: Any, state: AgentState) -> str:
+    async def _execute_tool(
+        self,
+        name: str,
+        args: dict[str, Any],
+        tool_call_id: str,
+        state: AgentState,
+    ) -> str:
         """Invoke a tool and return its string result.
 
         Routes to local in-process tools first; falls back to MCP registry.
+        Args are pre-parsed by the caller (no double json.loads).
         """
-        name = tool_call.function.name
-
-        try:
-            raw_args = tool_call.function.arguments or "{}"
-            llm_args: dict[str, Any] = json.loads(raw_args)
-        except json.JSONDecodeError as exc:
-            return f"Could not parse tool arguments: {exc}"
+        llm_args = args
 
         # Security: for write/sensitive tools, resolve params from validated
         # AgentState instead of using LLM-generated arguments.
