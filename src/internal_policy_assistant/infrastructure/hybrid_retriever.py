@@ -1,18 +1,64 @@
-"""Hybrid retriever: PageIndex tree-search first, Chroma vector fallback.
+"""Hybrid retriever: parallel PageIndex + vector search fused with Reciprocal Rank Fusion.
 
-Implements the ``PolicyRetriever`` protocol so consumers (e.g. knowledge_search
-tool, agent) are decoupled from the retrieval strategy.
+Both sources run on every query; results are merged via RRF so strong signals
+from either backend boost the final rank.  This replaces the old sequential
+fallback (PageIndex first, vector only if < min results) which caused vector
+search to be skipped whenever PageIndex found even one low-quality match.
+
+Query expansion maps common HR/ToS abbreviations to their full forms before
+search, improving recall for short queries like "WFH" or "AL quota".
+
+RRF formula: score(d) = Σ 1 / (k + rank + 1) for each result list, k=60.
+Higher combined score = better final rank.
+Deduplication is by section_id (structured) or text prefix (vector chunks).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Protocol, Sequence
 
 from internal_policy_assistant.domain.models import Evidence, RetrievedChunk
 from internal_policy_assistant.infrastructure.pageindex import PageIndex
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Query expansion — common abbreviations in HR / ToS documents
+# ---------------------------------------------------------------------------
+
+_EXPANSIONS: list[tuple[str, str]] = [
+    (r"\bwfh\b", "work from home"),
+    (r"\bal\b", "annual leave"),
+    (r"\bsl\b", "sick leave"),
+    (r"\bpl\b", "parental leave"),
+    (r"\bml\b", "maternity leave"),
+    (r"\bhr\b", "human resources"),
+    (r"\btos\b", "terms of service"),
+    (r"\btos\b", "terms and conditions"),
+    (r"\bpii\b", "personal identifiable information"),
+    (r"\bgdpr\b", "general data protection regulation"),
+    (r"\bpip\b", "performance improvement plan"),
+    (r"\bpto\b", "paid time off"),
+    (r"\bip\b", "intellectual property"),
+    (r"\bsla\b", "service level agreement"),
+]
+
+
+def _expand_query(query: str) -> str:
+    """Append expanded full-form terms for known abbreviations.
+
+    The original query is preserved verbatim; expansions are appended so
+    exact matches still score correctly alongside semantic matches.
+    """
+    additions: list[str] = []
+    for pattern, expansion in _EXPANSIONS:
+        if re.search(pattern, query, re.IGNORECASE):
+            additions.append(expansion)
+    if additions:
+        return query + " " + " ".join(additions)
+    return query
 
 
 # ---------------------------------------------------------------------------
@@ -82,21 +128,21 @@ class VectorRetriever:
 
     @staticmethod
     def _chunks_to_evidence(chunks: Sequence[RetrievedChunk]) -> list[Evidence]:
-        """Best-effort conversion from RetrievedChunk (no structured metadata)."""
+        """Convert RetrievedChunks to Evidence using all stored metadata fields."""
         evidence: list[Evidence] = []
         for c in chunks:
             meta = c.metadata or {}
             evidence.append(
                 Evidence(
                     text=c.text,
-                    section_id=meta.get("chunk_index", c.chunk_id),
-                    heading="",
-                    policy_id="",
-                    title="",
-                    version="",
-                    effective_date="",
-                    owner="",
-                    status="",
+                    section_id=meta.get("section_id", meta.get("chunk_index", c.chunk_id)),
+                    heading=meta.get("heading", ""),
+                    policy_id=meta.get("policy_id", ""),
+                    title=meta.get("title", ""),
+                    version=meta.get("version", ""),
+                    effective_date=meta.get("effective_date", ""),
+                    owner=meta.get("owner", ""),
+                    status=meta.get("status", ""),
                     source_path=meta.get("source_path", meta.get("file_name", "")),
                     score=c.score,
                 )
@@ -105,57 +151,63 @@ class VectorRetriever:
 
 
 # ---------------------------------------------------------------------------
-# Hybrid retriever
+# Hybrid retriever — parallel RRF fusion
 # ---------------------------------------------------------------------------
+
+_RRF_K = 60  # standard constant; moderates influence of top-ranked items
 
 
 class HybridRetriever:
-    """Try PageIndex first; fall back to vector search if too few results.
+    """Run PageIndex AND vector search in parallel; merge results via RRF.
 
-    Parameters
-    ----------
-    pageindex : PageIndexRetriever | None
-        If ``None``, vector-only mode is used.
-    vector : VectorRetriever | None
-        If ``None``, PageIndex-only mode is used.
-    min_pageindex_results : int
-        Minimum sections PageIndex must return before the vector fallback
-        is skipped.
+    Old sequential behaviour (PageIndex → early-return if ≥ min_results →
+    vector fallback) is replaced: both sources always run, then a single
+    ranked list is produced by Reciprocal Rank Fusion.
+
+    ``min_pageindex_results`` is retained as a keyword argument for backward
+    compatibility but is no longer used.
     """
 
     def __init__(
         self,
         pageindex: PageIndexRetriever | None = None,
         vector: VectorRetriever | None = None,
-        min_pageindex_results: int = 1,
+        min_pageindex_results: int = 1,  # noqa: ARG002  kept for backward compat; ignored
+        top_k: int = 5,
     ) -> None:
         self._pageindex = pageindex
         self._vector = vector
-        self._min_results = min_pageindex_results
+        self._top_k = top_k
 
-    def retrieve(self, query: str, *, top_k: int = 5) -> list[Evidence]:
-        results: list[Evidence] = []
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
 
-        # 1. Try PageIndex
+    def retrieve(self, query: str, *, top_k: int | None = None) -> list[Evidence]:
+        k = top_k if top_k is not None else self._top_k
+        expanded = _expand_query(query)
+
+        pi_results: list[Evidence] = []
+        vec_results: list[Evidence] = []
+
+        # Run both sources — always, regardless of individual result counts
         if self._pageindex is not None:
-            results = self._pageindex.retrieve(query, top_k=top_k)
-            if len(results) >= self._min_results:
-                logger.debug("PageIndex returned %d results — skipping vector", len(results))
-                return results
-            logger.debug("PageIndex returned %d results — trying vector fallback", len(results))
+            pi_results = self._pageindex.retrieve(expanded, top_k=k * 2)
+            logger.debug("PageIndex returned %d results for %r", len(pi_results), query)
 
-        # 2. Vector fallback
         if self._vector is not None:
-            vector_results = self._vector.retrieve(query, top_k=top_k)
-            # Merge: PageIndex results first (structured), then vector (unstructured)
-            seen_texts = {e.text[:100] for e in results}
-            for ve in vector_results:
-                if ve.text[:100] not in seen_texts:
-                    results.append(ve)
-                    seen_texts.add(ve.text[:100])
-            return results[:top_k]
+            vec_results = self._vector.retrieve(expanded, top_k=k * 2)
+            logger.debug("Vector returned %d results for %r", len(vec_results), query)
 
-        return results
+        # Degenerate cases: only one source has results
+        if not pi_results and not vec_results:
+            return []
+        if not pi_results:
+            return vec_results[:k]
+        if not vec_results:
+            return pi_results[:k]
+
+        return _rrf_merge(pi_results, vec_results, top_k=k)
 
     def compare(self, policy_a: str, policy_b: str, topic: str = "") -> list[Evidence]:
         if self._pageindex is not None:
@@ -163,3 +215,48 @@ class HybridRetriever:
         if self._vector is not None:
             return self._vector.compare(policy_a, policy_b, topic)
         return []
+
+
+# ---------------------------------------------------------------------------
+# RRF implementation
+# ---------------------------------------------------------------------------
+
+
+def _evidence_key(e: Evidence) -> str:
+    """Stable deduplication key.
+
+    Uses section_id when it is a real structured ID (not the fallback
+    ``S-L{level}-{idx}`` auto-generated for unstructured text).
+    Falls back to the first 100 characters of text.
+    """
+    if e.section_id and not e.section_id.startswith("S-L"):
+        return e.section_id
+    return e.text[:100]
+
+
+def _rrf_merge(
+    list_a: list[Evidence],
+    list_b: list[Evidence],
+    top_k: int = 5,
+) -> list[Evidence]:
+    """Merge two ranked Evidence lists using Reciprocal Rank Fusion.
+
+    Each item scores 1 / (k + rank + 1) per list it appears in.
+    Items appearing in both lists accumulate scores from both,
+    so cross-source agreement naturally boosts their rank.
+    """
+    scores: dict[str, float] = {}
+    by_key: dict[str, Evidence] = {}
+
+    for rank, e in enumerate(list_a):
+        key = _evidence_key(e)
+        scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank + 1)
+        by_key.setdefault(key, e)
+
+    for rank, e in enumerate(list_b):
+        key = _evidence_key(e)
+        scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank + 1)
+        by_key.setdefault(key, e)
+
+    ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    return [by_key[k] for k, _ in ranked[:top_k]]

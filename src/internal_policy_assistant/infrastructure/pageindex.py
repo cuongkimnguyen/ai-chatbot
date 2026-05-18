@@ -201,8 +201,13 @@ class PageIndex:
                 except ValueError:
                     pass
 
-            text_lower = section.full_text.lower()
-            score = sum(text_lower.count(t) for t in terms)
+            # Heading matches are weighted 3× — a query term in a section
+            # title is a much stronger relevance signal than body mentions.
+            heading_lower = section.heading.lower()
+            content_lower = section.content.lower()
+            heading_score = sum(heading_lower.count(t) for t in terms) * 5
+            body_score = sum(content_lower.count(t) for t in terms)
+            score = heading_score + body_score
             min_score = 1 if len(terms) == 1 else 2
             if score >= min_score:
                 scored.append((score, idx, section))

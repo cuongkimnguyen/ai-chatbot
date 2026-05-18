@@ -23,6 +23,7 @@ dependencies = [
   "soundfile>=0.12.1",
   "chainlit>=1.0.0",
   "mcp>=1.9.0",
+  "python-docx>=0.8.11",
 ]
 
 [project.optional-dependencies]

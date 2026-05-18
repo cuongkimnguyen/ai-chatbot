@@ -170,30 +170,27 @@ class TestVectorRetriever:
 
 
 class TestHybridRetriever:
-    def test_pageindex_sufficient_skips_vector(
+    def test_both_sources_run_when_pageindex_has_results(
         self, pageindex_retriever: PageIndexRetriever, vector_retriever: VectorRetriever
     ):
-        hybrid = HybridRetriever(
-            pageindex=pageindex_retriever,
-            vector=vector_retriever,
-            min_pageindex_results=1,
-        )
-        results = hybrid.retrieve("eligible employees")
-        # Should get PageIndex results (structured metadata)
-        assert len(results) > 0
-        assert results[0].policy_id  # PageIndex evidence has policy_id
+        """RRF: vector search must run even when PageIndex returns results."""
+        from unittest.mock import MagicMock
+        mock_vec = MagicMock(spec=VectorRetriever)
+        mock_vec.retrieve.return_value = []
 
-    def test_vector_fallback_when_pageindex_empty(
+        hybrid = HybridRetriever(pageindex=pageindex_retriever, vector=mock_vec)
+        results = hybrid.retrieve("eligible employees")
+
+        assert len(results) > 0
+        mock_vec.retrieve.assert_called_once()  # vector was called regardless
+
+    def test_vector_only_when_pageindex_empty(
         self, pageindex_retriever: PageIndexRetriever, vector_retriever: VectorRetriever
     ):
-        hybrid = HybridRetriever(
-            pageindex=pageindex_retriever,
-            vector=vector_retriever,
-            min_pageindex_results=1,
-        )
+        hybrid = HybridRetriever(pageindex=pageindex_retriever, vector=vector_retriever)
         # Query that won't match PageIndex keyword search
         results = hybrid.retrieve("xyzzy gibberish nonsense")
-        # Should fall back to vector results
+        # Vector (fake embedder) still returns its canned chunks
         assert len(results) > 0
 
     def test_pageindex_only_mode(self, pageindex_retriever: PageIndexRetriever):
@@ -210,13 +207,60 @@ class TestHybridRetriever:
         hybrid = HybridRetriever(pageindex=None, vector=None)
         assert hybrid.retrieve("anything") == []
 
+    def test_rrf_result_includes_evidence_from_both_sources(
+        self, pageindex_retriever: PageIndexRetriever
+    ):
+        """RRF merge: final result must contain items from both sources."""
+        from unittest.mock import MagicMock
+        unique_vec = Evidence(
+            text="unique vector content", section_id="VEC-UNIQUE-001",
+            heading="", policy_id="VEC", title="", version="", effective_date="",
+            owner="", status="", source_path="",
+        )
+        mock_vec = MagicMock(spec=VectorRetriever)
+        mock_vec.retrieve.return_value = [unique_vec]
+
+        hybrid = HybridRetriever(pageindex=pageindex_retriever, vector=mock_vec, top_k=10)
+        results = hybrid.retrieve("eligible employees", top_k=10)
+
+        section_ids = [e.section_id for e in results]
+        assert "VEC-UNIQUE-001" in section_ids  # vector result present
+
+    def test_rrf_cross_source_agreement_boosts_rank(self):
+        """Item in both lists must rank above items in only one list."""
+        from unittest.mock import MagicMock
+
+        shared = Evidence(
+            text="shared content", section_id="SHARED-001",
+            heading="", policy_id="", title="", version="", effective_date="",
+            owner="", status="", source_path="",
+        )
+        only_pi = Evidence(
+            text="pi only", section_id="PI-ONLY-001",
+            heading="", policy_id="", title="", version="", effective_date="",
+            owner="", status="", source_path="",
+        )
+        only_vec = Evidence(
+            text="vec only", section_id="VEC-ONLY-001",
+            heading="", policy_id="", title="", version="", effective_date="",
+            owner="", status="", source_path="",
+        )
+
+        mock_pi = MagicMock(spec=PageIndexRetriever)
+        mock_pi.retrieve.return_value = [only_pi, shared]
+        mock_vec = MagicMock(spec=VectorRetriever)
+        mock_vec.retrieve.return_value = [only_vec, shared]
+
+        hybrid = HybridRetriever(pageindex=mock_pi, vector=mock_vec)
+        results = hybrid.retrieve("query", top_k=3)
+        ids = [e.section_id for e in results]
+        assert ids.index("SHARED-001") < ids.index("PI-ONLY-001")
+        assert ids.index("SHARED-001") < ids.index("VEC-ONLY-001")
+
     def test_compare_delegates_to_pageindex(
         self, pageindex_retriever: PageIndexRetriever, vector_retriever: VectorRetriever
     ):
-        hybrid = HybridRetriever(
-            pageindex=pageindex_retriever,
-            vector=vector_retriever,
-        )
+        hybrid = HybridRetriever(pageindex=pageindex_retriever, vector=vector_retriever)
         results = hybrid.compare("LEAVE-001", "WFH-001", "eligible")
         policy_ids = {e.policy_id for e in results}
         assert "LEAVE-001" in policy_ids
@@ -230,22 +274,28 @@ class TestHybridRetriever:
     def test_top_k_respected(
         self, pageindex_retriever: PageIndexRetriever, vector_retriever: VectorRetriever
     ):
-        hybrid = HybridRetriever(
-            pageindex=pageindex_retriever,
-            vector=vector_retriever,
-            min_pageindex_results=100,  # Force fallback merge
-        )
+        hybrid = HybridRetriever(pageindex=pageindex_retriever, vector=vector_retriever)
         results = hybrid.retrieve("employees", top_k=2)
         assert len(results) <= 2
 
     def test_deduplication(
         self, pageindex_retriever: PageIndexRetriever, vector_retriever: VectorRetriever
     ):
-        hybrid = HybridRetriever(
-            pageindex=pageindex_retriever,
-            vector=vector_retriever,
-            min_pageindex_results=100,  # Force merge path
-        )
+        hybrid = HybridRetriever(pageindex=pageindex_retriever, vector=vector_retriever)
         results = hybrid.retrieve("employees", top_k=20)
         texts = [e.text[:100] for e in results]
         assert len(texts) == len(set(texts)), "Duplicate evidence found"
+
+    def test_min_pageindex_results_ignored_for_backward_compat(
+        self, pageindex_retriever: PageIndexRetriever, vector_retriever: VectorRetriever
+    ):
+        """min_pageindex_results kwarg accepted but does not change behaviour."""
+        from unittest.mock import MagicMock
+        mock_vec = MagicMock(spec=VectorRetriever)
+        mock_vec.retrieve.return_value = []
+
+        hybrid = HybridRetriever(
+            pageindex=pageindex_retriever, vector=mock_vec, min_pageindex_results=999
+        )
+        hybrid.retrieve("eligible")
+        mock_vec.retrieve.assert_called_once()  # still called

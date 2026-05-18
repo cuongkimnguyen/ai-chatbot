@@ -81,9 +81,25 @@ class ChromaVectorStore:
 
     @staticmethod
     def _safe_metadata(chunk: Chunk) -> dict[str, Any]:
-        return {
+        # Base fields always present
+        meta: dict[str, Any] = {
             "doc_id": chunk.doc_id,
             "file_name": chunk.file_name,
             "source_path": chunk.source_path,
             "chunk_index": chunk.metadata.get("chunk_index", ""),
         }
+        # Pass through any policy/section fields stored in chunk.metadata.
+        # These are populated during ingest when the document has structured metadata.
+        for key in (
+            "policy_id",
+            "section_id",
+            "heading",
+            "title",
+            "version",
+            "effective_date",
+            "status",
+            "owner",
+        ):
+            if key in chunk.metadata:
+                meta[key] = chunk.metadata[key]
+        return meta
